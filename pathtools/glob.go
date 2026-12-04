@@ -27,6 +27,12 @@ var GlobMultipleRecursiveErr = errors.New("pattern contains multiple '**'")
 var GlobLastRecursiveErr = errors.New("pattern has '**' as last path element")
 var GlobInvalidRecursiveErr = errors.New("pattern contains other characters between '**' and path separator")
 
+// GlobArgs specifies a path pattern and the patterns to exclude.
+type GlobArgs struct {
+	Pattern  string
+	Excludes []string
+}
+
 // GlobResult is a container holding the results of a call to Glob.
 // LINT.IfChange
 type GlobResult struct {
