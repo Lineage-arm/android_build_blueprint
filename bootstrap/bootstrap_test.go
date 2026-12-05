@@ -11,7 +11,8 @@ import (
 )
 
 type testConfig struct {
-	outDir string
+	outDir      string
+	invocations []PrimaryBuilderInvocation
 }
 
 func (t *testConfig) HostToolDir() string {
@@ -19,7 +20,7 @@ func (t *testConfig) HostToolDir() string {
 }
 
 func (t *testConfig) SoongOutDir() string {
-	panic("implement me")
+	return filepath.Join(t.outDir, "soong")
 }
 
 func (t *testConfig) OutDir() string {
@@ -35,11 +36,11 @@ func (t *testConfig) RunGoTests() bool {
 }
 
 func (t *testConfig) Subninjas() []string {
-	panic("implement me")
+	return nil
 }
 
 func (t *testConfig) PrimaryBuilderInvocations() []PrimaryBuilderInvocation {
-	panic("implement me")
+	return t.invocations
 }
 
 func (t *testConfig) IsBootstrap() bool {
@@ -101,6 +102,7 @@ func TestBootstrap(t *testing.T) {
 
 			blueprint_go_binary {
 				name: "bin",
+				primaryBuilder: true,
 				srcs: ["bin.go"],
 				deps: ["b", "c", "d", "e"],
 				testSrcs: ["bin_test.go"],
@@ -110,9 +112,18 @@ func TestBootstrap(t *testing.T) {
 
 	ctx.RegisterModuleType("bootstrap_go_package", newGoPackageModuleFactory())
 	ctx.RegisterModuleType("blueprint_go_binary", newGoBinaryModuleFactory())
+	ctx.RegisterFirstBottomUpMutator("bootstrap_deps", BootstrapDeps).UsesReverseDependencies()
+	ctx.RegisterSingletonType("bootstrap", newSingletonFactory(), false)
 
 	config := &testConfig{
 		outDir: t.TempDir(),
+		invocations: []PrimaryBuilderInvocation{{
+			Outputs: []string{"build.ninja"},
+			Env: map[string]string{
+				"GOMEMLIMIT": "10GiB",
+				"GOMAXPROCS": "4",
+			},
+		}},
 	}
 
 	_, errs := ctx.ParseBlueprintsFiles("Android.bp", config)
@@ -183,6 +194,20 @@ func TestBootstrap(t *testing.T) {
 			"d/test/test.passed", "e/test/test.passed"},
 		installValidationDeps: []string{"bin/test/test.passed"},
 	})
+
+	var ninja strings.Builder
+	if err := ctx.WriteBuildFile(&ninja, false, "bootstrap.ninja"); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(ninja.String(), "\n") {
+		if env, ok := strings.CutPrefix(strings.TrimSpace(line), "env = "); ok {
+			if want := "GOMAXPROCS=4 GOMEMLIMIT=10GiB"; env != want {
+				t.Fatalf("primary builder environment = %q, want %q", env, want)
+			}
+			return
+		}
+	}
+	t.Fatal("primary builder environment missing from bootstrap.ninja")
 }
 
 type expectedModuleInfo struct {

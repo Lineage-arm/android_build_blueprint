@@ -17,8 +17,10 @@ package bootstrap
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/google/blueprint"
@@ -60,17 +62,9 @@ var (
 		return filepath.Join("prebuilts/build-tools", prebuiltOs, "bin/toybox"), nil
 	})
 
-	parallelCompile = pctx.StaticVariable("parallelCompile", func() string {
-		numCpu := runtime.NumCPU()
-		// This will cause us to recompile all go programs if the
-		// number of cpus changes. We don't get a lot of benefit from
-		// higher values, so cap this to make it cheaper to move trees
-		// between machines.
-		if numCpu > 8 {
-			numCpu = 8
-		}
-		return fmt.Sprintf("-c %d", numCpu)
-	}())
+	// The limit is part of every Go compile command. Honor GOMAXPROCS
+	// and cap it to limit recompilation when moving between hosts.
+	parallelCompile = pctx.StaticVariable("parallelCompile", fmt.Sprintf("-c %d", min(runtime.GOMAXPROCS(0), 8)))
 
 	// We must explicitly use the $toybox path for utilities like cmp, rm, and mv in
 	// bootstrap rules. Unlike downstream Soong rules (which are wrapped by sbox or
@@ -868,10 +862,10 @@ func (s *singleton) GenerateBuildActions(ctx blueprint.SingletonContext) {
 		}
 
 		envAssignments := ""
-		for k, v := range i.Env {
+		for _, name := range slices.Sorted(maps.Keys(i.Env)) {
 			// NB: This is rife with quoting issues but we don't care because we trust
 			// soong_ui to not abuse this facility too much
-			envAssignments += k + "=" + v + " "
+			envAssignments += name + "=" + i.Env[name] + " "
 		}
 
 		// Build the main build.ninja
