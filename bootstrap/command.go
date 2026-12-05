@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
 	"runtime/trace"
@@ -68,8 +67,6 @@ var goModuleTypesAreWrapped = false
 // so that it is correctly rebuilt when needed in case Blueprint is itself
 // invoked from Ninja
 func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, config interface{}) ([]string, error) {
-	runtime.GOMAXPROCS(runtime.NumCPU())
-
 	if args.NoGC {
 		debug.SetGCPercent(-1)
 	}

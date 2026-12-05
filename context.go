@@ -2907,7 +2907,7 @@ func (worker *parallelVisitWorker) pause(until *moduleInfo) {
 }
 
 // parallelVisitLimit is the maximum number of visitors that can be simultaneously active in parallelVisit.
-var parallelVisitLimit = runtime.NumCPU() * 2
+var parallelVisitLimit = runtime.GOMAXPROCS(0) * 2
 
 // parallelVisitBatchSize is the number of visitors that will be batched together and passed to a single
 // parallelVisitWorker in order to reduce channel communication overhead.  Setting this value higher
@@ -5229,7 +5229,7 @@ func (c *Context) VerifyProvidersWereUnchanged() []error {
 		return []error{ErrBuildActionsNotReady}
 	}
 
-	errors := parallelVisitSimple(c.iterateAllVariants(), 1000, func(m *moduleInfo, _ int) []error {
+	errors := parallelVisitSimple(c.iterateAllVariants(), parallelVisitLimit, func(m *moduleInfo, _ int) []error {
 		var errors []error
 		for i, provider := range m.providers {
 			if provider != nil {
