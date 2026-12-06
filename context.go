@@ -2941,8 +2941,6 @@ func parallelVisit(moduleIter iter.Seq[*moduleInfo], order visitOrderer, limit i
 	pausedWorkers := 0 // Number of workers that are waiting on an unpause channel
 	workers := 0       // Total number of spawned workers.
 
-	hung := make(map[*moduleInfo]bool)
-
 	cancel := false // will be set when any worker returns an error.
 
 	var queue []*moduleInfo           // The list of modules that are ready to be sent to workers.
@@ -2967,11 +2965,11 @@ func parallelVisit(moduleIter iter.Seq[*moduleInfo], order visitOrderer, limit i
 	}
 
 	toVisit := 0
+	var onDemandModules []*moduleInfo
 
 	// Initialize waitingCount on each module with the number of modules that need to complete before it can run.
 	// Add any modules whose waitingCount is 0 to the initial queue of ready modules.
 	for module := range moduleIter {
-		hung[module] = true
 		toVisit++
 		waitingCount := order.waitCount(module)
 		module.waitingCount.Store(int32(waitingCount))
@@ -3044,7 +3042,6 @@ func parallelVisit(moduleIter iter.Seq[*moduleInfo], order visitOrderer, limit i
 		visited += len(response.done)
 		activeModules -= len(response.done)
 		for _, doneModule := range response.done {
-			delete(hung, doneModule)
 			// Mark this module as done.  Nothing else should be updating waitingCount, so a single attempt
 			// at CompareAndSwap should always succeed.  This is the only location that will ever update
 			// waitingCount from 0 to -1, and once it is -1 it will never be changed for the rest of this
@@ -3096,7 +3093,7 @@ func parallelVisit(moduleIter iter.Seq[*moduleInfo], order visitOrderer, limit i
 			if response.pause.until.createdOnDemand {
 				queue = append(queue, response.pause.until)
 				toVisit++
-				hung[response.pause.until] = true
+				onDemandModules = append(onDemandModules, response.pause.until)
 				queuedModules++
 			}
 
@@ -3217,6 +3214,19 @@ func parallelVisit(moduleIter iter.Seq[*moduleInfo], order visitOrderer, limit i
 		// Invariant check: if there was no dependency cycle and no cancellation every module
 		// should have been visited.
 		if visited != toVisit {
+			// A waitingCount of -1 marks a completed visit. Collect the remaining
+			// modules only when reporting this invariant violation.
+			hung := make(map[*moduleInfo]bool)
+			for module := range moduleIter {
+				if module.waitingCount.Load() != -1 {
+					hung[module] = true
+				}
+			}
+			for _, module := range onDemandModules {
+				if module.waitingCount.Load() != -1 {
+					hung[module] = true
+				}
+			}
 			panic(fmt.Errorf("parallelVisit ran %d visitors, expected %d. Unvisited modules map: %v. Try rebuilding with SOONG_SPLIT_ALL_VARIANTS=true. Please file a go/soong-bug if build is successful with the environment variable.", visited, toVisit, hung))
 		}
 	}

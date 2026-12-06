@@ -849,6 +849,17 @@ func Test_parallelVisit(t *testing.T) {
 			t.Errorf("expected order %q, got %q", w, g)
 		}
 	})
+	t.Run("unvisited module diagnostic", func(t *testing.T) {
+		// A waits for B, which is missing from the iterator. D can still finish.
+		defer func() {
+			message := fmt.Sprint(recover())
+			if !strings.Contains(message, `ran 1 visitors, expected 2. Unvisited modules map: map[module "A":true]`) {
+				t.Fatalf("unexpected traversal diagnostic: %s", message)
+			}
+		}()
+		parallelVisit(slices.Values([]*moduleInfo{moduleA, moduleD}), bottomUpVisitorImpl{}, 1,
+			func(module *moduleInfo, pause pauseFunc) bool { return false })
+	})
 	t.Run("pause", func(t *testing.T) {
 		order := ""
 		errs := parallelVisit(slices.Values([]*moduleInfo{moduleA, moduleB, moduleC, moduleD}), bottomUpVisitorImpl{}, 1,
