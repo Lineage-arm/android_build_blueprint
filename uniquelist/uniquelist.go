@@ -109,10 +109,9 @@ func (s UniqueList[T]) Hash(hasher *proptools.Hasher, typeName string, hashT fun
 	}
 	hash := func(hasher *proptools.Hasher) error {
 		hasher.WriteString("[]" + typeName)
-		items := s.ToSlice()
-		hasher.WriteInt(len(items))
-		for i := 0; i < len(items); i++ {
-			if err := hashT(hasher, items[i]); err != nil {
+		hasher.WriteInt(s.Len())
+		for _, item := range *s.p {
+			if err := hashT(hasher, item); err != nil {
 				return err
 			}
 		}
