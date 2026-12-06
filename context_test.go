@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"reflect"
 	"slices"
 	"strconv"
@@ -181,6 +182,57 @@ type barModule struct {
 func newBarModule() (Module, []interface{}) {
 	m := &barModule{}
 	return m, []interface{}{&m.baseTestModule.properties, &m.SimpleName.Properties}
+}
+
+func TestWriteBuildFileFullAnalysisShards(t *testing.T) {
+	const ninjaFile = "build.ninja"
+	shardFiles := GetNinjaShardFiles(ninjaFile)
+	moduleCount := 2 * len(shardFiles)
+	var bp strings.Builder
+	for i := moduleCount; i > 0; i-- {
+		fmt.Fprintf(&bp, `foo_module { name: "module_%02d", outputs: ["output_%02d"] }`+"\n", i, i)
+	}
+	ctx := NewContext()
+	ctx.MockFileSystem(map[string][]byte{"Android.bp": []byte(bp.String())})
+	ctx.RegisterModuleType("foo_module", newFooModule)
+	if _, errs := ctx.ParseBlueprintsFiles("Android.bp", nil); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if _, errs := ctx.ResolveDependencies(nil); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if _, errs := ctx.PrepareBuildActions(nil); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+
+	var main, shards strings.Builder
+	if err := ctx.WriteBuildFile(&main, true, ninjaFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range shardFiles {
+		if !strings.Contains(main.String(), "subninja "+name+"\n") {
+			t.Fatalf("missing subninja statement for %s", name)
+		}
+		file, err := ctx.fs.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(&shards, file)
+		file.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var unsharded strings.Builder
+	if err := ctx.WriteBuildFile(&unsharded, false, ninjaFile); err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(shards.String(), "\n# Module:"); count != moduleCount {
+		t.Fatalf("wrote %d modules to Ninja shards, want %d", count, moduleCount)
+	}
+	if !strings.HasSuffix(unsharded.String(), shards.String()) {
+		t.Fatal("sharded Ninja module actions differ from unsharded output")
+	}
 }
 
 func (b *barModule) Walk() bool {

@@ -5609,6 +5609,10 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
 		errorCh := make(chan error)
 		files := GetNinjaShardFiles(ninjaFileName)
 		shardedModules := proptools.ShardByCount(modules, len(files))
+		writeShard := c.writeModuleAction
+		if c.GetIncrementalEnabled() {
+			writeShard = c.writeIncrementalModules
+		}
 		for i, batchModules := range shardedModules {
 			file := files[i]
 			wg.Add(1)
@@ -5633,7 +5637,7 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
 					}
 				}()
 				writer := newNinjaWriter(buf)
-				err = c.writeIncrementalModules(batchModules, writer)
+				err = writeShard(batchModules, writer)
 				if err != nil {
 					errorCh <- err
 				}
