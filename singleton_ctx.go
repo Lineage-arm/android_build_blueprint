@@ -245,6 +245,7 @@ type singletonContext struct {
 	visitingDep depInfo
 
 	actionDefs localBuildActions
+	tags       buildTags
 
 	depProviders map[int]bool
 }
@@ -348,10 +349,8 @@ func (s *singletonContext) Rule(pctx PackageContext, name string,
 func (s *singletonContext) Build(pctx PackageContext, params BuildParams) {
 	s.scope.ReparentTo(pctx)
 
-	def, err := parseBuildParams(s.scope, &params, map[string]string{
-		"module_name": s.singleton.name,
-		"module_type": "singleton",
-	})
+	tags := s.tags.forRule(s.singleton.name, "singleton", params.Rule)
+	def, err := parseBuildParams(s.scope, &params, tags)
 	if err != nil {
 		panic(err)
 	}

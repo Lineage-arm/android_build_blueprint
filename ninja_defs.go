@@ -390,44 +390,46 @@ type buildDef struct {
 	OrderOnlyStrings      uniquelist.UniqueList[string]
 	Validations           []*ninjaString
 	ValidationStrings     []string
-	Args                  map[Variable]*ninjaString
-	Variables             map[string]*ninjaString
+	Args                  []buildArg
+	depfile               *ninjaString
+	description           *ninjaString
+	deps                  string
+	tags                  string
+	phonyOutput           bool
 	Default               bool
 }
 
-func formatTags(tags map[string]string, rule Rule) string {
-	// Maps in golang do not have a guaranteed iteration order, nor is there an
-	// ordered map type in the stdlib, but we need to deterministically generate
-	// the ninja file.
-	keys := make([]string, 0, len(tags))
-	for k := range tags {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	pairs := make([]string, 0, len(keys))
-	for _, k := range keys {
-		pairs = append(pairs, k+"="+tags[k])
-	}
-	pairs = append(pairs, "rule_name="+rule.name())
-	return strings.Join(pairs, ";")
+type buildArg struct {
+	variable Variable
+	value    *ninjaString
 }
 
-func parseBuildParams(scope scope, params *BuildParams,
-	tags map[string]string) (*buildDef, error) {
+// buildTags reuses the serialized tags across actions using the same rule
+// within a module or singleton.
+type buildTags map[string]string
 
+func (tags *buildTags) forRule(moduleName, moduleType string, rule Rule) string {
+	name := rule.name()
+	if value, ok := (*tags)[name]; ok {
+		return value
+	}
+	value := "module_name=" + moduleName + ";module_type=" + moduleType + ";rule_name=" + name
+	if *tags == nil {
+		*tags = make(buildTags)
+	}
+	(*tags)[name] = value
+	return value
+}
+
+func parseBuildParams(scope scope, params *BuildParams, tags string) (*buildDef, error) {
 	comment := params.Comment
 	rule := params.Rule
 
 	b := &buildDef{
-		Comment: comment,
-		Rule:    rule,
-	}
-
-	setVariable := func(name string, value *ninjaString) {
-		if b.Variables == nil {
-			b.Variables = make(map[string]*ninjaString)
-		}
-		b.Variables[name] = value
+		Comment:     comment,
+		Rule:        rule,
+		tags:        tags,
+		phonyOutput: params.PhonyOutput,
 	}
 
 	if !scope.IsRuleVisible(rule) {
@@ -475,33 +477,27 @@ func parseBuildParams(scope scope, params *BuildParams,
 	b.Default = params.Default
 
 	if params.Depfile != "" {
-		value, err := parseNinjaString(scope, params.Depfile)
+		b.depfile, err = parseNinjaString(scope, params.Depfile)
 		if err != nil {
 			return nil, fmt.Errorf("error parsing Depfile param: %s", err)
 		}
-		setVariable("depfile", value)
 	}
 
 	if params.Deps != DepsNone {
-		setVariable("deps", simpleNinjaString(params.Deps.String()))
+		b.deps = params.Deps.String()
 	}
 
 	if params.Description != "" {
-		value, err := parseNinjaString(scope, params.Description)
+		b.description, err = parseNinjaString(scope, params.Description)
 		if err != nil {
 			return nil, fmt.Errorf("error parsing Description param: %s", err)
 		}
-		setVariable("description", value)
-	}
-
-	if len(tags) > 0 {
-		setVariable("tags", simpleNinjaString(formatTags(tags, rule)))
 	}
 
 	argNameScope := rule.scope()
 
 	if len(params.Args) > 0 {
-		b.Args = make(map[Variable]*ninjaString)
+		b.Args = make([]buildArg, 0, len(params.Args))
 		for name, value := range params.Args {
 			if !rule.isArg(name) {
 				return nil, fmt.Errorf("unknown argument %q", name)
@@ -519,12 +515,8 @@ func parseBuildParams(scope scope, params *BuildParams,
 					err)
 			}
 
-			b.Args[argVar] = ninjaValue
+			b.Args = append(b.Args, buildArg{variable: argVar, value: ninjaValue})
 		}
-	}
-
-	if params.PhonyOutput {
-		setVariable("phony_output", simpleNinjaString("true"))
 	}
 
 	return b, nil
@@ -561,7 +553,7 @@ func (b *buildDef) WriteTo(nw *ninjaWriter, nameTracker *nameTracker) error {
 		return err
 	}
 
-	err = writeVariables(nw, b.Variables, nameTracker)
+	err = b.writeVariables(nw, nameTracker)
 	if err != nil {
 		return err
 	}
@@ -572,9 +564,9 @@ func (b *buildDef) WriteTo(nw *ninjaWriter, nameTracker *nameTracker) error {
 
 	args := make([]nameValuePair, 0, len(b.Args))
 
-	for argVar, value := range b.Args {
-		fullName := nameTracker.Variable(argVar)
-		args = append(args, nameValuePair{fullName, value.Value(nameTracker)})
+	for _, arg := range b.Args {
+		fullName := nameTracker.Variable(arg.variable)
+		args = append(args, nameValuePair{fullName, arg.value.Value(nameTracker)})
 	}
 	sort.Slice(args, func(i, j int) bool { return args[i].name < args[j].name })
 
@@ -593,6 +585,33 @@ func (b *buildDef) WriteTo(nw *ninjaWriter, nameTracker *nameTracker) error {
 	}
 
 	return nw.BlankLine()
+}
+
+func (b *buildDef) writeVariables(nw *ninjaWriter, nameTracker *nameTracker) error {
+	if b.depfile != nil {
+		if err := nw.ScopedAssign("depfile", b.depfile.Value(nameTracker)); err != nil {
+			return err
+		}
+	}
+	if b.deps != "" {
+		if err := nw.ScopedAssign("deps", b.deps); err != nil {
+			return err
+		}
+	}
+	if b.description != nil {
+		if err := nw.ScopedAssign("description", b.description.Value(nameTracker)); err != nil {
+			return err
+		}
+	}
+	if b.phonyOutput {
+		if err := nw.ScopedAssign("phony_output", "true"); err != nil {
+			return err
+		}
+	}
+	if b.tags != "" {
+		return nw.ScopedAssign("tags", defaultEscaper.Replace(b.tags))
+	}
+	return nil
 }
 
 func writeVariables(nw *ninjaWriter, variables map[string]*ninjaString, nameTracker *nameTracker) error {

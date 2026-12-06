@@ -75,15 +75,16 @@ func (l *liveTracker) AddBuildDefDeps(def *buildDef) error {
 		return err
 	}
 
-	for _, value := range def.Variables {
-		err = l.innerAddNinjaStringDeps(value)
-		if err != nil {
-			return err
+	for _, value := range [...]*ninjaString{def.depfile, def.description} {
+		if value != nil {
+			if err := l.innerAddNinjaStringDeps(value); err != nil {
+				return err
+			}
 		}
 	}
 
-	for _, value := range def.Args {
-		err = l.innerAddNinjaStringDeps(value)
+	for _, arg := range def.Args {
+		err = l.innerAddNinjaStringDeps(arg.value)
 		if err != nil {
 			return err
 		}

@@ -607,6 +607,7 @@ type moduleContext struct {
 	baseModuleContext
 	scope              *localScope
 	actionDefs         localBuildActions
+	tags               buildTags
 	handledMissingDeps bool
 }
 
@@ -912,7 +913,8 @@ func (m *moduleContext) Build(pctx PackageContext, params BuildParams) {
 		*m.module.buildParams = append(*m.module.buildParams, params)
 	}
 
-	def, err := parseBuildParams(m.scope, &params, m.ModuleTags())
+	tags := m.tags.forRule(m.ModuleName(), m.ModuleType(), params.Rule)
+	def, err := parseBuildParams(m.scope, &params, tags)
 	if err != nil {
 		panic(err)
 	}
