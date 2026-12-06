@@ -573,6 +573,14 @@ func TestOnDemandDependendcyVariantLeafNode(t *testing.T) {
 	// check that the on demand variant has been mutated.
 	checkTransitionMutate(t, getTransitionModule(ctx, "C", "a1"), "a1_post_transition_bottom_up")
 	checkTransitionMutate(t, getTransitionModule(ctx, "C", "b1"), "b1_post_transition_bottom_up")
+
+	_, errs = ctx.PrepareBuildActions(nil)
+	assertNoErrors(t, errs)
+	for _, group := range ctx.moduleGroups {
+		if group.coreModuleInfo.properties != nil {
+			t.Errorf("module %q retains its on-demand snapshot after dependency resolution", group.name)
+		}
+	}
 }
 
 // Test on demand variant creation for non leaf nodes.

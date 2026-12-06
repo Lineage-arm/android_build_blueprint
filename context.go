@@ -3416,6 +3416,14 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 			deps = append(deps, extraDeps...)
 		}
 
+		if !c.GetSplitAllVariants() {
+			// Dependency resolution has finished, so the snapshots used to
+			// create on-demand variants can be collected before generating actions.
+			for _, group := range c.moduleGroups {
+				group.coreModuleInfo = moduleInfo{}
+			}
+		}
+
 		var depsModules []string
 		depsModules, errs = c.generateModuleBuildActions(config, c.liveGlobals)
 		if len(errs) > 0 {

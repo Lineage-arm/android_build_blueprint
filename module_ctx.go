@@ -598,7 +598,6 @@ func (d *baseModuleContext) storeCoreModuleInfo() {
 	newModule := moduleInfo{
 		logicModule:       newLogicModule,
 		properties:        newProperties,
-		directDeps:        slices.Clone(d.module.directDeps),
 		factory:           d.module.factory,
 		relBlueprintsFile: d.module.relBlueprintsFile,
 		pos:               d.module.pos,
