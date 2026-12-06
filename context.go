@@ -162,6 +162,7 @@ type Context struct {
 
 	dependenciesReady bool // set to true on a successful ResolveDependencies
 	buildActionsReady bool // set to true on a successful PrepareBuildActions
+	moduleActions     *moduleActionStore
 
 	// set by SetIgnoreUnknownModuleTypes
 	ignoreUnknownModuleTypes bool
@@ -681,6 +682,7 @@ type moduleInfo struct {
 
 	// set during PrepareBuildActions
 	actionDefs  localBuildActions
+	actionSpan  moduleActionSpan
 	buildParams *[]BuildParams
 
 	startedMutator  int
@@ -3319,18 +3321,31 @@ type WeightedOutputsModuleInfo struct {
 
 func (c *Context) GetWeightedOutputsFromPredicate(predicate func(*WeightedOutputsModuleInfo) (bool, int)) map[string]int {
 	outputToWeight := make(map[string]int)
+	var reader *moduleActionReader
+	if c.moduleActions != nil {
+		reader = c.moduleActions.newReader()
+	}
 	for m := range c.iterateAllVariants() {
 		info := WeightedOutputsModuleInfo{
 			Type:      m.typeName,
 			DepsCount: len(m.directDeps),
 			SrcsCount: 0,
 		}
-		for _, bDef := range m.actionDefs.buildDefs {
+		collectOutputs := func(bDef *buildDef) error {
 			info.SrcsCount += len(bDef.InputStrings) + len(bDef.Inputs) + len(bDef.ImplicitStrings) + len(bDef.Implicits)
 			info.Outputs = append(info.Outputs, bDef.OutputStrings...)
 			info.Outputs = append(info.Outputs, bDef.ImplicitOutputStrings...)
 			info.Outputs = append(info.Outputs, getNinjaStrings(bDef.Outputs, c.nameTracker)...)
 			info.Outputs = append(info.Outputs, getNinjaStrings(bDef.ImplicitOutputs, c.nameTracker)...)
+			return nil
+		}
+		for _, bDef := range m.actionDefs.buildDefs {
+			collectOutputs(bDef)
+		}
+		if m.actionSpan.count > 0 {
+			if err := reader.visit(m.actionSpan, collectOutputs); err != nil {
+				panic(fmt.Errorf("reading temporary actions for %s: %w", m, err))
+			}
 		}
 		if ok, weight := predicate(&info); ok {
 			for _, o := range info.Outputs {
@@ -3338,6 +3353,10 @@ func (c *Context) GetWeightedOutputsFromPredicate(predicate func(*WeightedOutput
 					if val > weight {
 						continue
 					}
+				}
+				if m.actionSpan.count > 0 {
+					// An output can refer to a small part of a large decoded record.
+					o = strings.Clone(o)
 				}
 				outputToWeight[o] = weight
 			}
@@ -3427,18 +3446,22 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 			deps = append(deps, extraDeps...)
 		}
 
-		if !c.GetSplitAllVariants() {
-			// Dependency resolution has finished, so the snapshots used to
-			// create on-demand variants can be collected before generating actions.
-			for _, group := range c.moduleGroups {
-				group.coreModuleInfo = moduleCoreInfo{}
-			}
+		// Dependency resolution has finished, so the snapshots used to
+		// create on-demand variants can be collected before generating actions.
+		for _, group := range c.moduleGroups {
+			group.coreModuleInfo = moduleCoreInfo{}
 		}
 
 		var depsModules []string
 		depsModules, errs = c.generateModuleBuildActions(config, c.liveGlobals)
 		if len(errs) > 0 {
 			return
+		}
+		if c.moduleActions != nil {
+			if err := c.moduleActions.finish(); err != nil {
+				errs = []error{fmt.Errorf("flushing temporary module actions: %w", err)}
+				return
+			}
 		}
 
 		pprof.Do(c.Context, pprof.Labels("blueprint", "GC"), func(ctx context.Context) {
@@ -4103,6 +4126,15 @@ func (c *Context) generateModuleBuildActions(config interface{},
 			if len(newErrs) > 0 {
 				errsCh <- newErrs
 				return true
+			}
+			if c.moduleActions != nil && len(module.actionDefs.buildDefs) > 0 {
+				span, err := c.moduleActions.append(module.actionDefs.buildDefs)
+				if err != nil {
+					errsCh <- []error{fmt.Errorf("writing temporary actions for %s: %w", module, err)}
+					return true
+				}
+				module.actionSpan = span
+				module.actionDefs.buildDefs = nil
 			}
 			return false
 		})
@@ -5774,7 +5806,7 @@ func (c *Context) writeIncrementalModules(modules []*moduleInfo, baseWriter *nin
 			defer headerBufPool.Put(headerBuf)
 
 			mWriter := newNinjaWriter(inMemoryWriter)
-			err = c.writeOneModuleAction(m, mWriter, headerBuf)
+			err = c.writeOneModuleAction(m, mWriter, headerBuf, nil)
 			if err == nil {
 				// Make a copy of the bytes, as the buffer will be reused.
 				moduleBytes = slices.Clone(inMemoryWriter.Bytes())
@@ -5811,16 +5843,20 @@ func (c *Context) writeIncrementalModules(modules []*moduleInfo, baseWriter *nin
 
 func (c *Context) writeModuleAction(modules []*moduleInfo, nw *ninjaWriter) error {
 	buf := bytes.NewBuffer(nil)
+	var reader *moduleActionReader
+	if c.moduleActions != nil {
+		reader = c.moduleActions.newReader()
+	}
 	for _, module := range modules {
-		if err := c.writeOneModuleAction(module, nw, buf); err != nil {
+		if err := c.writeOneModuleAction(module, nw, buf, reader); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Context) writeOneModuleAction(module *moduleInfo, nw *ninjaWriter, buf *bytes.Buffer) error {
-	if len(module.actionDefs.variables)+len(module.actionDefs.rules)+len(module.actionDefs.buildDefs) == 0 {
+func (c *Context) writeOneModuleAction(module *moduleInfo, nw *ninjaWriter, buf *bytes.Buffer, reader *moduleActionReader) error {
+	if len(module.actionDefs.variables)+len(module.actionDefs.rules)+len(module.actionDefs.buildDefs)+module.actionSpan.count == 0 {
 		return nil
 	}
 	buf.Reset()
@@ -5856,6 +5892,18 @@ func (c *Context) writeOneModuleAction(module *moduleInfo, nw *ninjaWriter, buf 
 
 	if err := c.writeLocalBuildActions(nw, &module.actionDefs); err != nil {
 		return err
+	}
+
+	if module.actionSpan.count > 0 {
+		err := reader.visit(module.actionSpan, func(def *buildDef) error {
+			if info, found := c.orderOnlyStrings.Load(def.OrderOnlyStrings); found && info.dedup {
+				def.OrderOnlyStrings = uniquelist.Make([]string{info.dedupName})
+			}
+			return c.writeBuildDef(nw, def)
+		})
+		if err != nil {
+			return fmt.Errorf("reading temporary actions for %s: %w", module, err)
+		}
 	}
 
 	if err := nw.BlankLine(); err != nil {
@@ -6002,6 +6050,10 @@ func (c *Context) deduplicateOrderOnlyDeps(modules []*moduleInfo) *localBuildAct
 		return true
 	})
 
+	if c.moduleActions != nil {
+		// Spilled definitions resolve their order-only dependencies on replay.
+		return &localBuildActions{buildDefs: phonys}
+	}
 	parallelVisit(slices.Values(modules), unorderedVisitorImpl{}, parallelVisitLimit,
 		func(m *moduleInfo, pause pauseFunc) bool {
 			for _, def := range m.actionDefs.buildDefs {
@@ -6066,17 +6118,20 @@ func (c *Context) writeLocalBuildActions(nw *ninjaWriter,
 
 	// Write the build definitions.
 	for _, buildDef := range defs.buildDefs {
-		err := buildDef.WriteTo(nw, c.nameTracker)
-		if err != nil {
+		if err := c.writeBuildDef(nw, buildDef); err != nil {
 			return err
 		}
+	}
 
-		if len(buildDef.Args) > 0 {
-			err = nw.BlankLine()
-			if err != nil {
-				return err
-			}
-		}
+	return nil
+}
+
+func (c *Context) writeBuildDef(nw *ninjaWriter, def *buildDef) error {
+	if err := def.WriteTo(nw, c.nameTracker); err != nil {
+		return err
+	}
+	if len(def.Args) > 0 {
+		return nw.BlankLine()
 	}
 
 	return nil

@@ -235,6 +235,60 @@ func TestWriteBuildFileFullAnalysisShards(t *testing.T) {
 	}
 }
 
+func TestModuleActionSpillPreservesNinja(t *testing.T) {
+	const bp = "foo_module { name: \"a\", outputs: [\"out_a\"], order_only: [\"header\"] }\n" +
+		"foo_module { name: \"b\", outputs: [\"out_b\"], order_only: [\"header\"] }"
+
+	write := func(spill bool) (string, map[string]int) {
+		t.Helper()
+		ctx := NewContext()
+		ctx.MockFileSystem(map[string][]byte{"Android.bp": []byte(bp)})
+		ctx.RegisterModuleType("foo_module", newFooModule)
+		if spill {
+			if err := ctx.EnableModuleActionSpill(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			defer ctx.CloseModuleActionSpill()
+		}
+		if _, errs := ctx.ParseBlueprintsFiles("Android.bp", nil); len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		if _, errs := ctx.PrepareBuildActions(nil); len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		if spill {
+			for module := range ctx.iterateAllVariants() {
+				if module.actionSpan.count != 1 || len(module.actionDefs.buildDefs) != 0 {
+					t.Fatalf("%s did not release its in-memory build definition", module)
+				}
+			}
+		}
+		var ninja strings.Builder
+		if err := ctx.WriteBuildFile(&ninja, false, "build.ninja"); err != nil {
+			t.Fatal(err)
+		}
+		weights := ctx.GetWeightedOutputsFromPredicate(func(info *WeightedOutputsModuleInfo) (bool, int) {
+			return info.Type == "foo_module", 1 + info.SrcsCount + info.DepsCount
+		})
+		return ninja.String(), weights
+	}
+
+	baseline, baselineWeights := write(false)
+	if !strings.Contains(baseline, "|| dedup-") {
+		t.Fatal("expected the shared dependency to be deduplicated")
+	}
+	if want := map[string]int{"out_a": 1, "out_b": 1}; !reflect.DeepEqual(baselineWeights, want) {
+		t.Fatalf("weighted outputs = %v, want %v", baselineWeights, want)
+	}
+	streamed, streamedWeights := write(true)
+	if streamed != baseline {
+		t.Fatalf("spilled actions produced different Ninja output\nwant:\n%s\ngot:\n%s", baseline, streamed)
+	}
+	if !reflect.DeepEqual(streamedWeights, baselineWeights) {
+		t.Fatalf("spilled actions produced weighted outputs %v, want %v", streamedWeights, baselineWeights)
+	}
+}
+
 func (b *barModule) Walk() bool {
 	return false
 }

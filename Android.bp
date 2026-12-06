@@ -58,6 +58,7 @@ bootstrap_go_package {
         "glob.go",
         "live_tracker.go",
         "mangle.go",
+        "module_action_store.go",
         "module_ctx.go",
         "name_interface.go",
         "ninja_defs.go",
