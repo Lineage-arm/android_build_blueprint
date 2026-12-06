@@ -397,9 +397,8 @@ type moduleGroup struct {
 
 	namespace Namespace
 
-	// A partial copy of moduleInfo at the end of defaults mutator.
-	// common across all variants.
-	coreModuleInfo moduleInfo
+	// Properties shared by on-demand variants, captured after defaults.
+	coreModuleInfo moduleCoreInfo
 
 	// used for creating on demand variants.
 	variantOnDemandLock sync.Mutex
@@ -414,6 +413,13 @@ type moduleGroup struct {
 
 	// Indicates the module group is not yet in the build graph.
 	passive bool
+}
+
+type moduleCoreInfo struct {
+	factory           ModuleFactory
+	properties        []interface{}
+	relBlueprintsFile string
+	pos               scanner.Position
 }
 
 func (group *moduleGroup) moduleByVariantName(name string) *moduleInfo {
@@ -570,7 +576,12 @@ func (c *Context) rerunMutatorsOnVariantOnDemand(newmodule *moduleInfo, fromMuta
 
 	// initialize the properties from coreModuleInfo.
 	if fromMutatorIndex == c.mutatorIndexAfterLastCreateModule {
-		newlogicmodule, newproperties := c.cloneLogicModule(&newmodule.group.coreModuleInfo)
+		core := &newmodule.group.coreModuleInfo
+		newlogicmodule, newproperties := c.cloneLogicModule(&moduleInfo{
+			factory:    core.factory,
+			properties: core.properties,
+			group:      newmodule.group,
+		})
 		newlogicmodule.setInfo(newmodule)
 		newmodule.logicModule = newlogicmodule
 		newmodule.properties = newproperties
@@ -3420,7 +3431,7 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 			// Dependency resolution has finished, so the snapshots used to
 			// create on-demand variants can be collected before generating actions.
 			for _, group := range c.moduleGroups {
-				group.coreModuleInfo = moduleInfo{}
+				group.coreModuleInfo = moduleCoreInfo{}
 			}
 		}
 
